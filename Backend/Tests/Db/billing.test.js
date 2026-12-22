@@ -276,7 +276,8 @@ test('DEC-015 a programme admin adds a Cluster company and can move companies be
 
 test('DEC-015 a Cluster company can buy a plan before the free-period notice, is charged at once, and sees its group', async () => {
 	clock = new Date('2026-12-01T10:00:00Z')
-	const cluster = (await db.pool.query("SELECT id FROM company WHERE name = 'Cluster Co'")).rows[0].id
+	// The database stamps created_at with the real date, so set it to the test's own.
+	const cluster = (await db.pool.query("UPDATE company SET created_at = $1 WHERE name = 'Cluster Co' RETURNING id", [clock])).rows[0].id
 	assert.equal((await call('POST', `/admin/companies/${cluster}/invitations`, {cookie: admin, body: {email: 'dave@cluster.example', role: 'company_admin'}})).status, 201)
 	const dave = await signIn('dave@cluster.example')
 	const me = (await call('GET', '/me', {cookie: dave})).json
@@ -285,7 +286,7 @@ test('DEC-015 a Cluster company can buy a plan before the free-period notice, is
 	const card = (await call('GET', `/companies/${cluster}/billing`, {cookie: dave})).json
 	assert.equal(card.cohort, 'connected_health_cluster')
 	assert.deepEqual([card.freePeriodUntil, card.checkoutOpensOn, card.firstReportFree], [null, null, true])
-	assert.match(card.plansRequiredFrom, /^\d{4}-\d{2}-\d{2}$/)
+	assert.equal(card.plansRequiredFrom, '2026-12-01')
 
 	const r = await call('POST', `/companies/${cluster}/billing/checkout`, {cookie: dave, body: {plan: 'subscription', interval: 'month'}})
 	assert.equal(r.status, 200)
