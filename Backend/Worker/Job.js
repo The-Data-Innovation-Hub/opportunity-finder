@@ -65,7 +65,7 @@ try {
 		log(JSON.stringify(summary))
 	} else if (command == 'azure-cost') {
 		if (!process.env.AZURE_COST_SCOPE) throw new Error('AZURE_COST_SCOPE is not set')
-		await collectAzureCost({pool, fetchCost: () => fetchDailyCost({scope: process.env.AZURE_COST_SCOPE}), log})
+		await collectAzureCost({pool, fetchCost: () => fetchDailyCost({scope: process.env.AZURE_COST_SCOPE, log}), log})
 	}
 } catch (error) {
 	logLine({event: 'job_failed', command, message: error.message?.slice(0, 300)})
