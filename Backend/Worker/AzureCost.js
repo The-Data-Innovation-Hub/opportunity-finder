@@ -6,16 +6,39 @@ import {DefaultAzureCredential} from '@azure/identity'
 
 const API_VERSION = '2023-11-01'
 
-export const fetchDailyCost = async ({scope, days = 35, now = new Date(), credential = new DefaultAzureCredential(), fetchImpl = fetch}) => {
+// Cost Management limits how often it can be queried (429), and the limit can
+// outlast the job's own retry, which comes within a minute. Wait 1, 2 then 4
+// minutes, or longer if Azure asks, up to 4 minutes each time: 12 minutes at
+// most, inside the job's 15-minute timeout (Infra/main.bicep).
+const RETRY_WAITS_MS = [60_000, 120_000, 240_000]
+const MAX_WAIT_MS = 240_000
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// Azure names the limit that was hit in the header, e.g.
+// x-ms-ratelimit-microsoft.costmanagement-entity-retry-after. Take the longest.
+const askedWaitMs = (headers) => Math.max(0, ...[...headers]
+	.filter(([name]) => name.endsWith('retry-after'))
+	.map(([, value]) => Number(value) * 1000)
+	.filter(Number.isFinite))
+
+export const fetchDailyCost = async ({scope, days = 35, now = new Date(), credential = new DefaultAzureCredential(), fetchImpl = fetch, wait = sleep, log = () => {}}) => {
 	const {token} = await credential.getToken('https://management.azure.com/.default')
 	const to = now.toISOString().slice(0, 10)
 	const from = new Date(now.getTime() - days * 864e5).toISOString().slice(0, 10)
-	const response = await fetchImpl(`https://management.azure.com${scope}/providers/Microsoft.CostManagement/query?api-version=${API_VERSION}`, {
+	const query = () => fetchImpl(`https://management.azure.com${scope}/providers/Microsoft.CostManagement/query?api-version=${API_VERSION}`, {
 		method: 'POST',
 		headers: {authorization: `Bearer ${token}`, 'content-type': 'application/json'},
 		body: JSON.stringify({type: 'ActualCost', timeframe: 'Custom', timePeriod: {from, to},
 			dataset: {granularity: 'Daily', aggregation: {totalCost: {name: 'Cost', function: 'Sum'}}}}),
 	})
+	let response = await query()
+	for (const planned of RETRY_WAITS_MS) {
+		if (response.status != 429) break
+		const ms = Math.min(Math.max(planned, askedWaitMs(response.headers)), MAX_WAIT_MS)
+		log(`Azure cost: rate limited, trying again in ${Math.round(ms / 1000)}s`)
+		await wait(ms)
+		response = await query()
+	}
 	if (!response.ok) throw Object.assign(new Error(`Cost Management query failed (${response.status})`), {code: `COST_${response.status}`})
 	const body = await response.json()
 	const columns = body.properties.columns.map((c) => c.name)
